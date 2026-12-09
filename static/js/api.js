@@ -79,6 +79,22 @@
       const q = berthId ? "?berth_id=" + berthId : "";
       return request("/api/hoist/formal" + q);
     },
+    recoveryState(berthId) {
+      return request("/api/hoist/recovery/state?berth_id=" + berthId);
+    },
+    journalView(berthId) {
+      const q = berthId ? "?berth_id=" + berthId : "";
+      return request("/api/hoist/journal" + q);
+    },
+    recoveryStart(body) {
+      return request("/api/hoist/recovery/start", { method: "POST", body: body });
+    },
+    recoveryVerify(body) {
+      return request("/api/hoist/recovery/verify", { method: "POST", body: body });
+    },
+    recoveryResume(body) {
+      return request("/api/hoist/recovery/resume", { method: "POST", body: body });
+    },
     refuseList() {
       return request("/api/refuse/list");
     },

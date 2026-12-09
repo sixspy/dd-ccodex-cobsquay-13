@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+.venv/
+data/
+*.pyc
+tests/_test_cobsquay.sqlite*
+tests/_test_cobsquay.log*

@@ -7,6 +7,7 @@ from typing import Any
 from cobsquay import db
 from cobsquay.lineperf.budget_rules import budget_for_lane, kit_green_allowed, stability_label
 from cobsquay.berth.service import BerthService
+from cobsquay.hoist import recovery
 
 
 class LinePerfService:
@@ -23,8 +24,16 @@ class LinePerfService:
         lane_budget = budget_for_lane(berth["lane"]) if berth else self.DEFAULT_BUDGET
         budget = budget_bps if budget_bps is not None else lane_budget
         stable = 1 if bps <= budget else 0
-        kit_green = 1 if kit_green_allowed(bps, budget, bool(stable)) else 0
-        with db.transaction() as conn:
+        with db.immediate_transaction() as conn:
+            prior_over = conn.execute(
+                """
+                SELECT COUNT(*) FROM lineperf_samples
+                WHERE berth_id = ? AND stable = 0
+                """,
+                (berth_id,),
+            ).fetchone()[0]
+            lane_stable = prior_over == 0
+            kit_green = 1 if kit_green_allowed(bps, budget, bool(stable), lane_stable) else 0
             cur = conn.execute(
                 """
                 INSERT INTO lineperf_samples (berth_id, bps, budget_bps, stable, kit_green)
@@ -44,7 +53,7 @@ class LinePerfService:
     def board(self, berth_id: int | None = None) -> dict[str, Any]:
         q = """
         SELECT s.id, s.bps, s.budget_bps, s.stable, s.kit_green, s.sampled_at,
-               b.code AS berth_code, b.name AS berth_name
+               b.code AS berth_code, b.name AS berth_name, s.berth_id
         FROM lineperf_samples s
         JOIN berths b ON b.id = s.berth_id
         """
@@ -69,4 +78,9 @@ class LinePerfService:
         return {
             "samples": samples,
             "aggregate": dict(agg) if agg else {},
+            "recovery": self.recovery_board(berth_id) if berth_id is not None else None,
         }
+
+    def recovery_board(self, berth_id: int) -> dict[str, Any]:
+        """恢复完成绿只由 recovery.evaluate 决定，禁止此处另造一套判定。"""
+        return recovery.board(berth_id)

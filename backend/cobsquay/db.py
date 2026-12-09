@@ -23,9 +23,11 @@ def ensure_data_dir(path: str) -> None:
 def connect() -> sqlite3.Connection:
     path = db_path()
     ensure_data_dir(path)
-    conn = sqlite3.connect(path, check_same_thread=False)
+    conn = sqlite3.connect(path, check_same_thread=False, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = FULL")
     return conn
 
 
@@ -37,6 +39,25 @@ def transaction() -> Iterator[sqlite3.Connection]:
         conn.commit()
     except Exception:
         conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def immediate_transaction() -> Iterator[sqlite3.Connection]:
+    """写事务：BEGIN IMMEDIATE 先取写锁，序号分配与恢复不得并发抢号。"""
+    conn = connect()
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
         raise
     finally:
         conn.close()
@@ -122,6 +143,38 @@ CREATE TABLE IF NOT EXISTS hoist_audit (
     action TEXT NOT NULL,
     detail TEXT NOT NULL,
     actor TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS hoist_sequence_watermark (
+    berth_id INTEGER PRIMARY KEY REFERENCES berths(id),
+    confirmed_seq INTEGER NOT NULL DEFAULT 0,
+    last_feed_id INTEGER,
+    last_sha TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS hoist_recovery_lease (
+    berth_id INTEGER PRIMARY KEY REFERENCES berths(id),
+    state TEXT NOT NULL DEFAULT 'idle',
+    holder TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    detail TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS hoist_pending_verify (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    berth_id INTEGER NOT NULL REFERENCES berths(id),
+    feed_id INTEGER,
+    seq INTEGER NOT NULL,
+    sha TEXT NOT NULL,
+    frame_hex TEXT,
+    slip_error TEXT,
+    cobs_error TEXT,
+    note TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 """

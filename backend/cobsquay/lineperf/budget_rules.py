@@ -15,10 +15,13 @@ def budget_for_lane(lane: str) -> float:
     return LANE_BUDGET.get(lane, DEFAULT_BUDGET)
 
 
-def kit_green_allowed(bps: float, budget: float, stable: bool) -> bool:
+def kit_green_allowed(bps: float, budget: float, stable: bool, lane_stable: bool | None = None) -> bool:
+    """齐套绿：本笔稳定、正速率，且整条泊位历史未越阈。"""
     if not stable:
         return False
     if bps <= 0:
+        return False
+    if lane_stable is False:
         return False
     return bps <= budget
 

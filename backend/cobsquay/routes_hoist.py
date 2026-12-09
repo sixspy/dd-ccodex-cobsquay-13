@@ -4,11 +4,13 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from cobsquay.berth.service import list_berths
+from cobsquay.hoist import journal, recovery
 from cobsquay.hoist.service import HoistService
 from cobsquay.routes_auth import require_user
 
 router = APIRouter(prefix="/api/hoist", tags=["hoist"])
 _svc = HoistService()
+_recovery = recovery.RecoveryService()
 
 
 class FeedBody(BaseModel):
@@ -25,6 +27,11 @@ class SandboxBody(BaseModel):
 class FormalBody(BaseModel):
     feed_id: int
     frame_version_id: int = 1
+
+
+class RecoveryBody(BaseModel):
+    berth_id: int
+    note: str | None = None
 
 
 @router.get("/berths")
@@ -65,3 +72,28 @@ def formal(body: FormalBody, user=Depends(require_user)):
 @router.get("/formal")
 def formal_list(berth_id: int | None = None, _user=Depends(require_user)):
     return {"items": _svc.list_formal(berth_id)}
+
+
+@router.get("/recovery/state")
+def recovery_state(berth_id: int, _user=Depends(require_user)):
+    return _recovery.preview(berth_id)
+
+
+@router.get("/journal")
+def journal_view(berth_id: int | None = None, _user=Depends(require_user)):
+    return journal.journal_snapshot(berth_id)
+
+
+@router.post("/recovery/start")
+def recovery_start(body: RecoveryBody, user=Depends(require_user)):
+    return _recovery.start(berth_id=body.berth_id, actor=user["username"])
+
+
+@router.post("/recovery/verify")
+def recovery_verify(body: RecoveryBody, user=Depends(require_user)):
+    return _recovery.verify_plan(berth_id=body.berth_id, actor=user["username"])
+
+
+@router.post("/recovery/resume")
+def recovery_resume(body: RecoveryBody, user=Depends(require_user)):
+    return _recovery.resume_new(berth_id=body.berth_id, actor=user["username"])

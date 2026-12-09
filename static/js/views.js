@@ -211,19 +211,47 @@
     props: ["api"],
     emits: ["toast"],
     data() {
-      return { items: [], feedId: "", versionId: 1 };
+      return {
+        items: [],
+        feedId: "",
+        versionId: 1,
+        berths: [],
+        berthId: 2,
+        recovery: null,
+        journal: null,
+        busy: false,
+      };
     },
     async mounted() {
+      try {
+        const b = await this.api.berths();
+        this.berths = b.items || [];
+        if (!this.berthId && this.berths.length) this.berthId = this.berths[0].id;
+      } catch (e) {
+        this.$emit("toast", e.message);
+      }
       await this.load();
     },
     methods: {
       async load() {
         try {
-          const res = await this.api.formalList();
+          const res = await this.api.formalList(this.berthId);
           this.items = res.items || [];
+          await this.refreshRecovery();
         } catch (e) {
           this.$emit("toast", e.message);
         }
+      },
+      async refreshRecovery() {
+        try {
+          this.recovery = await this.api.recoveryState(this.berthId);
+          this.journal = await this.api.journalView(this.berthId);
+        } catch (e) {
+          this.$emit("toast", e.message);
+        }
+      },
+      async switchBerth() {
+        await this.load();
       },
       async commit() {
         try {
@@ -237,30 +265,111 @@
           this.$emit("toast", e.message);
         }
       },
+      async startRecovery() {
+        this.busy = true;
+        try {
+          const res = await this.api.recoveryStart({ berth_id: Number(this.berthId) });
+          this.$emit("toast", res.ok ? "恢复起手：已确认序钉死" : res.detail || res.error);
+          await this.load();
+        } catch (e) {
+          this.$emit("toast", e.message);
+        } finally {
+          this.busy = false;
+        }
+      },
+      async verifyRecovery() {
+        this.busy = true;
+        try {
+          const res = await this.api.recoveryVerify({ berth_id: Number(this.berthId) });
+          this.$emit(
+            "toast",
+            res.ok ? "核对通过，补行 " + res.repaired : "核对受阻：" + (res.failures || []).join("；")
+          );
+          await this.load();
+        } catch (e) {
+          this.$emit("toast", e.message);
+        } finally {
+          this.busy = false;
+        }
+      },
+      async resumeRecovery() {
+        try {
+          const res = await this.api.recoveryResume({ berth_id: Number(this.berthId) });
+          this.$emit(
+            "toast",
+            res.ok ? "续新允许，下一序 " + res.next_seq : "未齐套，续新被拒"
+          );
+          await this.load();
+        } catch (e) {
+          this.$emit("toast", e.message);
+        }
+      },
+    },
+    computed: {
+      facetRows() {
+        if (!this.recovery) return [];
+        const f = this.recovery.facets || {};
+        return [
+          { name: "确认序面", ok: f.confirmed_seq && f.confirmed_seq.ok, text: this.recovery ? "钉死序 " + this.recovery.pinned_seq + " · 下一序 " + this.recovery.next_seq : "" },
+          { name: "旧行覆盖面", ok: f.old_rows && f.old_rows.ok, text: f.old_rows ? (f.old_rows.ok ? "旧正式行未被改写" : "冲突 " + ((f.old_rows.conflicts || []).length + (f.old_rows.impostors || []).length) + " 处") : "" },
+          { name: "恢复齐套面", ok: f.completeness && f.completeness.ok, text: f.completeness ? (f.completeness.ok ? "日志与正式册齐套" : "缺行 " + (f.completeness.missing || []).length + " · 半行 " + ((f.completeness.torn_lines || 0) + (f.completeness.corrupt_lines || 0))) : "" },
+        ];
+      },
     },
     template: `
-    <section class="panel">
-      <h2>正式吊次册</h2>
-      <p class="muted">仅 decode 通过且版本已登记之投喂可升册。</p>
-      <div class="inline-form">
-        <label>投喂 ID<input v-model="feedId" /></label>
-        <label>帧版本<input v-model="versionId" type="number" min="1" /></label>
-        <button class="primary" @click="commit">确认升册</button>
-        <button class="ghost" @click="load">刷新</button>
+    <section class="split">
+      <div class="panel">
+        <h2>正式吊次册</h2>
+        <p class="muted">仅 decode 通过且版本已登记之投喂可升册。恢复未完成前正式序不前进。</p>
+        <div class="inline-form">
+          <select v-model="berthId" @change="switchBerth">
+            <option v-for="b in berths" :key="b.id" :value="b.id">{{ b.code }} · {{ b.name }}</option>
+          </select>
+          <label>投喂 ID<input v-model="feedId" /></label>
+          <label>帧版本<input v-model="versionId" type="number" min="1" /></label>
+          <button class="primary" @click="commit">确认升册</button>
+          <button class="ghost" @click="load">刷新</button>
+        </div>
+        <table>
+          <thead><tr><th>序</th><th>泊位</th><th>吊具</th><th>版本</th><th>载荷</th><th>时间</th></tr></thead>
+          <tbody>
+            <tr v-for="row in items" :key="row.id">
+              <td>{{ row.sequence_no }}</td>
+              <td>{{ row.berth_code }}</td>
+              <td>{{ row.hoist_label }}</td>
+              <td>{{ row.version_label }}</td>
+              <td class="mono">{{ row.payload_hex }}</td>
+              <td>{{ row.committed_at }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <table>
-        <thead><tr><th>序</th><th>泊位</th><th>吊具</th><th>版本</th><th>载荷</th><th>时间</th></tr></thead>
-        <tbody>
-          <tr v-for="row in items" :key="row.id">
-            <td>{{ row.sequence_no }}</td>
-            <td>{{ row.berth_code }}</td>
-            <td>{{ row.hoist_label }}</td>
-            <td>{{ row.version_label }}</td>
-            <td class="mono">{{ row.payload_hex }}</td>
-            <td>{{ row.committed_at }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div class="panel recovery-panel" v-if="recovery">
+        <h3>吊次日志恢复 · {{ recovery.status_label }}</h3>
+        <p class="muted">
+          会话 {{ recovery.case_id }} · 已确认序钉死在
+          <strong>{{ recovery.pinned_seq }}</strong>，下一序 {{ recovery.next_seq }}。
+        </p>
+        <div class="recovery-badge" :class="recovery.green ? 'ok' : 'warn'">{{ recovery.recovery_badge }}</div>
+        <table class="facet-table">
+          <thead><tr><th>面</th><th>判定</th><th>依据</th></tr></thead>
+          <tbody>
+            <tr v-for="f in facetRows" :key="f.name">
+              <td>{{ f.name }}</td>
+              <td><span :class="['pill', f.ok ? 'ok' : 'warn']">{{ f.ok ? '一致' : '未一致' }}</span></td>
+              <td>{{ f.text }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="inline-form">
+          <button class="primary" :disabled="busy" @click="startRecovery">恢复起手（钉死已确认序）</button>
+          <button :disabled="busy" @click="verifyRecovery">核对并补齐</button>
+          <button class="ghost" @click="resumeRecovery">续新允许校验</button>
+        </div>
+        <p class="footnote" v-if="journal">
+          日志 {{ journal.path }} · 已确认 {{ journal.confirmed_max }} · 半行 {{ journal.torn_lines }} · 坏行 {{ journal.corrupt_lines }}
+        </p>
+      </div>
     </section>`,
   });
 
@@ -293,11 +402,19 @@
           this.$emit("toast", e.message);
         }
       },
+      label(code) {
+        const map = {
+          recovery_pending_verify: "恢复设想·待核对",
+          recovery_check_fail: "恢复核对受阻",
+          recovery_in_progress: "恢复未完成·拒升",
+        };
+        return map[code] || null;
+      },
     },
     template: `
     <section class="panel">
       <h2>拒帧廊</h2>
-      <p class="muted">展示被拒帧与原因，禁止与正式册混读假绿。</p>
+      <p class="muted">展示被拒帧与原因，禁止与正式册混读假绿。恢复设想先在此登记，核对通过前正式序不推进。</p>
       <p>累计 {{ summary.total || 0 }} 条</p>
       <div class="inline-form">
         <input v-model="probeHex" class="mono wide" />
@@ -308,7 +425,7 @@
         <tbody>
           <tr v-for="row in items" :key="row.id">
             <td>{{ row.source }}</td>
-            <td><span class="pill bad">{{ row.display_status }}</span></td>
+            <td><span class="pill bad">{{ label(row.reason_code) || row.display_status }}</span></td>
             <td>{{ row.reason_text }}</td>
             <td class="mono small">{{ row.frame_hex }}</td>
           </tr>
@@ -326,12 +443,18 @@
         board: { samples: [], aggregate: {} },
         form: { berth_id: 1, bps: 110000, budget_bps: 128000 },
         berths: [],
+        recovery: null,
+        berthId: 2,
       };
     },
     async mounted() {
       try {
         const b = await this.api.berths();
         this.berths = b.items || [];
+        if (this.berths.length) {
+          this.berthId = this.berths[1] ? this.berths[1].id : this.berths[0].id;
+          this.form.berth_id = this.berthId;
+        }
       } catch (e) {
         /* ignore */
       }
@@ -340,10 +463,15 @@
     methods: {
       async refresh() {
         try {
-          this.board = await this.api.lineBoard();
+          this.board = await this.api.lineBoard(this.berthId);
+          this.recovery = this.board.recovery || null;
         } catch (e) {
           this.$emit("toast", e.message);
         }
+      },
+      async switchBerth() {
+        this.form.berth_id = this.berthId;
+        await this.refresh();
       },
       async sample() {
         try {
@@ -362,7 +490,23 @@
     template: `
     <section class="panel">
       <h2>线速稳定板</h2>
-      <p class="muted">对比预算线速与实测，越阈不得标齐套绿。</p>
+      <p class="muted">对比预算线速与实测，越阈不得标齐套绿；恢复完成绿与正式册同源判定。</p>
+      <div class="inline-form">
+        <select v-model="berthId" @change="switchBerth">
+          <option v-for="b in berths" :key="b.id" :value="b.id">{{ b.code }} · {{ b.name }}</option>
+        </select>
+        <span v-if="recovery" :class="['pill', recovery.green ? 'ok' : 'warn']">{{ recovery.recovery_badge }}</span>
+        <span v-if="recovery" class="muted">钉死序 {{ recovery.pinned_seq }} · 下一序 {{ recovery.next_seq }}</span>
+      </div>
+      <div class="recovery-card" v-if="recovery" :class="recovery.green ? 'ok' : 'warn'">
+        <h3>{{ recovery.green ? '恢复完成（三面同源一致）' : '恢复未完成（禁止显示假绿）' }}</h3>
+        <ul class="facet-list">
+          <li v-for="f in [recovery.facets.confirmed_seq, recovery.facets.old_rows, recovery.facets.completeness]" :key="f.facet">
+            <span :class="['pill', f.ok ? 'ok' : 'warn']">{{ f.facet }}</span>
+            {{ f.ok ? '一致' : '未一致' }}
+          </li>
+        </ul>
+      </div>
       <div class="stats">
         <div class="stat">均值 {{ Number(board.aggregate.avg_bps || 0).toFixed(0) }} bps</div>
         <div class="stat">峰值 {{ Number(board.aggregate.peak_bps || 0).toFixed(0) }} bps</div>

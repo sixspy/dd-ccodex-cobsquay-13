@@ -435,3 +435,70 @@ tbody tr:nth-child(even) {
   padding-left: 1.1rem;
   line-height: 1.55;
 }
+/* cut-13 吊次日志恢复面板：三面同源，绿/黄一望即知 */
+.recovery-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.recovery-badge {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 0.25rem 0.85rem;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+
+.recovery-badge.ok {
+  background: rgba(74, 222, 128, 0.18);
+  color: var(--ok);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+}
+
+.recovery-badge.warn {
+  background: rgba(251, 191, 36, 0.18);
+  color: var(--warn);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+.recovery-card {
+  margin: 0.75rem 0 1rem;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.recovery-card.ok {
+  border-color: rgba(74, 222, 128, 0.45);
+}
+
+.recovery-card.warn {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.recovery-card h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+}
+
+.facet-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.facet-table td {
+  font-size: 0.84rem;
+}
+
+.facet-table th {
+  font-size: 0.8rem;
+}

@@ -6,6 +6,7 @@ from typing import Any
 
 from cobsquay import db
 from cobsquay.berth.service import BerthService
+from cobsquay.hoist import journal, recovery
 from cobsquay.hoist.pipeline import build_stuffed_frame, parse_payload_input, verify_roundtrip
 from cobsquay.stuffing.cobs import cobs_decode
 from cobsquay.stuffing.slip import slip_decode
@@ -91,7 +92,7 @@ class HoistService:
         frame_version_id: int,
         actor: str,
     ) -> dict[str, Any]:
-        with db.transaction() as conn:
+        with db.immediate_transaction() as conn:
             feed = conn.execute(
                 "SELECT * FROM telemetry_feeds WHERE id = ?", (feed_id,)
             ).fetchone()
@@ -105,41 +106,97 @@ class HoistService:
                 return {"ok": False, "error": "version_unregistered"}
             rt = verify_roundtrip(feed["stuffed_hex"])
             if not rt.get("ok"):
-                conn.execute(
-                    """
-                    INSERT INTO refuse_frames (source, frame_hex, reason_code, reason_text)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        f"feed:{feed_id}",
-                        feed["stuffed_hex"],
-                        "decode_fail",
-                        str(rt.get("error")),
-                    ),
+                recovery.register_refuse(
+                    conn,
+                    source=f"feed:{feed_id}",
+                    frame_hex=feed["stuffed_hex"],
+                    reason_code="decode_fail",
+                    reason_text=str(rt.get("error")),
                 )
                 return {"ok": False, "error": "frame_decode_fail", "refused": True}
-            seq = BerthService(conn).next_sequence(feed["berth_id"])
-            conn.execute(
+
+            # 恢复未完成前正式序不许向前移动（甲/乙口径）：核对没做完，序号原地不动。
+            state = recovery.evaluate(conn, feed["berth_id"])
+            if state["status"] not in recovery.GREEN_STATUSES or not state["green"]:
+                recovery.register_refuse(
+                    conn,
+                    source=f"recovery:{state['status']}",
+                    frame_hex=feed["stuffed_hex"],
+                    reason_code="recovery_in_progress",
+                    reason_text=(
+                        f"恢复未完成（{state['status_label']}），"
+                        "恢复设想先落拒帧廊，正式序待核对通过才前进"
+                    ),
+                )
+                return {
+                    "ok": False,
+                    "error": "recovery_in_progress",
+                    "refused": True,
+                    "recovery": state,
+                }
+
+            existing = conn.execute(
                 """
-                INSERT INTO formal_hoist_entries
-                (feed_id, berth_id, hoist_label, sequence_no, payload_hex, frame_version_id)
-                VALUES (?, ?, ?, ?, ?, ?)
+                SELECT * FROM formal_hoist_entries
+                WHERE berth_id = ? AND payload_hex = ?
+                ORDER BY sequence_no LIMIT 1
                 """,
-                (
-                    feed_id,
-                    feed["berth_id"],
-                    feed["hoist_label"],
-                    seq,
-                    feed["raw_hex"],
-                    frame_version_id,
-                ),
+                (feed["berth_id"], feed["raw_hex"]),
+            ).fetchone()
+            if existing is not None:
+                return {
+                    "ok": True,
+                    "sequence_no": int(existing["sequence_no"]),
+                    "version": ver["label"],
+                    "idempotent": True,
+                }
+
+            seq = recovery.next_sequence_no(conn, feed["berth_id"])
+            if seq <= state["pinned_seq"]:
+                # 防御性断言：正常路径不可能触发。
+                return {"ok": False, "error": "sequence_regression_guard", "recovery": state}
+            sha = journal.payload_sha(feed["raw_hex"])
+
+            # 先落日志（fsync）再提交正式行：断电最多丢正式行，绝不丢已确认序。
+            journal.append_confirmed(
+                berth_id=feed["berth_id"],
+                seq=seq,
+                sha=sha,
+                feed_id=feed_id,
+                version_id=frame_version_id,
             )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO formal_hoist_entries
+                    (feed_id, berth_id, hoist_label, sequence_no, payload_hex, frame_version_id)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        feed_id,
+                        feed["berth_id"],
+                        feed["hoist_label"],
+                        seq,
+                        feed["raw_hex"],
+                        frame_version_id,
+                    ),
+                )
+            except Exception:
+                journal.append_void(
+                    berth_id=feed["berth_id"],
+                    seq=seq,
+                    sha=sha,
+                    feed_id=feed_id,
+                    version_id=frame_version_id,
+                )
+                raise
+            recovery.bump_watermark(conn, feed["berth_id"], seq, feed_id, sha)
             BerthService(conn).audit(
                 "formal_commit",
-                f"feed={feed_id} seq={seq} ver={ver['label']}",
+                f"feed={feed_id} seq={seq} ver={ver['label']} sha={sha}",
                 actor,
             )
-        return {"ok": True, "sequence_no": seq, "version": ver["label"]}
+        return {"ok": True, "sequence_no": seq, "version": ver["label"], "sha": sha}
 
     def list_formal(self, berth_id: int | None = None) -> list[dict[str, Any]]:
         q = """
